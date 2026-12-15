@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- **書式の多い段落で Notion への追記が失敗する問題を修正** (2026-12-15)
+  - Notion API は1つの `rich_text` 配列を100要素までに制限しており、太字・数式・リンクの多い段落（SAM 3 論文の表42の説明文は107要素）があると、ページが途中で切れていた
+  - `NotionBlockBuilder.build_blocks()` が100要素を超えるブロックを分割する。段落・引用は同じ型、見出しの続きは段落、リスト項目の続きは子の段落にする。表のセルは分割できないため、末尾を書式なしテキストにまとめる
+  - テスト: `tests/test_notion_block_builder.py`
+
 ### Removed
 - **`google-alerts` の Slack 送信を廃止（#google-alerts-summary への投稿をやめる）** (2026-11-25)
   - 1日3回の記事一覧の投稿は読まれていなかった。Slack への配信は `google-alert-daily-digest`（毎日 19:00・Notion から Top10）だけにする

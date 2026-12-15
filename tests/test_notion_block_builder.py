@@ -576,3 +576,64 @@ class TestNotionBlockBuilderTranslationFenceStrip:
         types = [b["type"] for b in blocks]
         assert "table" in types
         assert "code" not in types
+
+
+class TestNotionBlockBuilderRichTextArrayLimit:
+    """rich_text 配列の上限（100要素）対応のテスト"""
+
+    @staticmethod
+    def _inline(count: int) -> str:
+        """count 個の rich_text 要素になるテキスト（太字と地の文の交互）"""
+        return "".join(f"**b{i}**" if i % 2 == 0 else f"t{i}" for i in range(count))
+
+    @staticmethod
+    def _contents(rich_text):
+        return [part["text"]["content"] for part in rich_text]
+
+    def test_exactly_limit_is_not_split(self, builder):
+        blocks = builder.build_blocks(self._inline(100))[1:]
+        assert [len(b["paragraph"]["rich_text"]) for b in blocks] == [100]
+
+    @pytest.mark.parametrize("count", [101, 107, 250])
+    def test_paragraph_split_preserves_content(self, builder, count):
+        text = self._inline(count)
+        blocks = builder.build_blocks(text)[1:]
+        assert all(b["type"] == "paragraph" for b in blocks)
+        assert all(len(b["paragraph"]["rich_text"]) <= 100 for b in blocks)
+        merged = [part for b in blocks for part in b["paragraph"]["rich_text"]]
+        assert merged == builder._build_rich_text(text)
+
+    def test_split_prefers_sentence_end(self, builder):
+        parts = [f"**b{i}**" if i % 2 == 0 else f"t{i}" for i in range(107)]
+        parts[89] = "文末。"
+        blocks = builder.build_blocks("".join(parts))[1:]
+        assert [len(b["paragraph"]["rich_text"]) for b in blocks] == [90, 17]
+
+    def test_quote_split_into_quotes(self, builder):
+        blocks = builder.build_blocks("> " + self._inline(101))[1:]
+        assert [b["type"] for b in blocks] == ["quote", "quote"]
+
+    def test_heading_continues_as_paragraph(self, builder):
+        blocks = builder.build_blocks("## " + self._inline(101))[1:]
+        assert [b["type"] for b in blocks] == ["heading_2", "paragraph"]
+
+    @pytest.mark.parametrize(
+        "marker,block_type",
+        [("- ", "bulleted_list_item"), ("1. ", "numbered_list_item")],
+    )
+    def test_list_item_continues_as_child(self, builder, marker, block_type):
+        text = self._inline(101)
+        blocks = builder.build_blocks(marker + text)[1:]
+        assert [b["type"] for b in blocks] == [block_type]
+        item = blocks[0][block_type]
+        assert [c["type"] for c in item["children"]] == ["paragraph"]
+        merged = item["rich_text"] + item["children"][0]["paragraph"]["rich_text"]
+        assert merged == builder._build_rich_text(text)
+
+    def test_table_cell_tail_is_flattened(self, builder):
+        text = self._inline(120)
+        blocks = builder.build_blocks(f"| H |\n|---|\n| {text} |")[1:]
+        cell = blocks[0]["table"]["children"][1]["table_row"]["cells"][0]
+        assert len(cell) <= 100
+        expected = "".join(self._contents(builder._build_rich_text(text)))
+        assert "".join(self._contents(cell)) == expected
