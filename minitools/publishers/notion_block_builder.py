@@ -12,6 +12,8 @@ logger = get_logger(__name__)
 
 # Notion APIのrich_textの最大文字数
 NOTION_TEXT_LIMIT = 2000
+# Notion APIのrich_text配列の最大要素数
+NOTION_RICH_TEXT_ARRAY_LIMIT = 100
 
 
 class NotionBlockBuilder:
@@ -165,7 +167,51 @@ class NotionBlockBuilder:
             blocks.append(self._build_paragraph_block(line))
             i += 1
 
-        return blocks
+        return [split for block in blocks for split in self._fit_rich_text_limit(block)]
+
+    @staticmethod
+    def _split_rich_text(
+        rich_text: List[Dict[str, Any]],
+    ) -> List[List[Dict[str, Any]]]:
+        """rich_text を上限要素数以下に分割する（可能なら文末「。」の直後で切る）"""
+        chunks: List[List[Dict[str, Any]]] = []
+        rest = rich_text
+        while len(rest) > NOTION_RICH_TEXT_ARRAY_LIMIT:
+            cut = NOTION_RICH_TEXT_ARRAY_LIMIT
+            # 極端に短い断片を作らないよう、後半だけを探す
+            for end in range(cut, cut // 2, -1):
+                content = rest[end - 1].get("text", {}).get("content", "")
+                if content.rstrip().endswith("。"):
+                    cut = end
+                    break
+            chunks.append(rest[:cut])
+            rest = rest[cut:]
+        chunks.append(rest)
+        return chunks
+
+    def _fit_rich_text_limit(self, block: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        rich_text の要素数が上限を超えるブロックを、上限内のブロックに分割する
+
+        段落・引用は同じ型で続ける。見出しの続きは段落にする。リスト項目は
+        番号や黒丸が増えないよう、続きを子の段落として入れる。
+        """
+        block_type = block["type"]
+        rich_text = block[block_type].get("rich_text", [])
+        if len(rich_text) <= NOTION_RICH_TEXT_ARRAY_LIMIT:
+            return [block]
+
+        first, *rest = self._split_rich_text(rich_text)
+        rest_type = block_type if block_type in ("paragraph", "quote") else "paragraph"
+        continuation: List[Dict[str, Any]] = [
+            {"object": "block", "type": rest_type, rest_type: {"rich_text": chunk}}
+            for chunk in rest
+        ]
+        head = {**block, block_type: {**block[block_type], "rich_text": first}}
+        if block_type in ("bulleted_list_item", "numbered_list_item"):
+            head[block_type]["children"] = continuation
+            return [head]
+        return [head, *continuation]
 
     def _parse_code_block(
         self, lines: List[str], start: int
@@ -379,6 +425,24 @@ class NotionBlockBuilder:
             parts.append({"type": "text", "text": {"content": ""}})
         return parts
 
+    def _limit_cell(self, rich_text: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """セルは分割できないため、上限を超える末尾を書式なしテキストにまとめる"""
+        if len(rich_text) <= NOTION_RICH_TEXT_ARRAY_LIMIT:
+            return rich_text
+
+        logger.warning(
+            f"Table cell has {len(rich_text)} rich_text items, "
+            "flattening the tail to plain text"
+        )
+        keep = NOTION_RICH_TEXT_ARRAY_LIMIT // 2
+        tail = "".join(
+            part["equation"]["expression"]
+            if part["type"] == "equation"
+            else part["text"]["content"]
+            for part in rich_text[keep:]
+        )
+        return rich_text[:keep] + self._build_plain_rich_text(tail)
+
     def _build_table_block(
         self, header_cells: List[str], data_rows: List[List[str]]
     ) -> Dict[str, Any]:
@@ -389,7 +453,7 @@ class NotionBlockBuilder:
             # セル数が不足している場合はヘッダー幅に合わせて padding
             padded = list(cells) + [""] * (width - len(cells))
             padded = padded[:width]
-            return [self._build_cell_rich_text(c) for c in padded]
+            return [self._limit_cell(self._build_cell_rich_text(c)) for c in padded]
 
         children: List[Dict[str, Any]] = []
         children.append(
