@@ -433,3 +433,52 @@ class TestXTrendCollector:
         # ツイートは取得しない
         for twt in result["japan"]:
             assert twt.tweets == []
+
+
+@pytest.mark.asyncio
+async def test_blipbird_digest_sources(monkeypatch):
+    monkeypatch.setenv("TWITTER_API_IO_KEY", "legacy")
+    monkeypatch.setenv("BLIPBIRD_API_KEY", "separate")
+    collector = XTrendCollector(blipbird=True)
+    session = _make_mock_session({})
+    collector.http_session = session
+    session.get.return_value.json.side_effect = [
+        {"trends": [{"trend": {"name": "AI"}}]},
+        {"tweets": [{"text": "first"}, {"text": "second"}]},
+        {"data": {"tweets": [{"text": "timeline"}]}},
+    ]
+    assert (await collector.get_trends(WOEID_JAPAN))[0].name == "AI"
+    results = await collector.search_by_keyword("AI", count=1)
+    assert [t.text for t in results] == ["first"]
+    assert (await collector.get_user_timeline("desk"))[0].text == "timeline"
+    trends, search, timeline = session.get.call_args_list
+    for call in (trends, search, timeline):
+        assert call.kwargs["headers"] == {"X-API-Key": "separate"}
+        assert call.kwargs["allow_redirects"] is False
+    assert trends.args[0] == "https://api.blipbird.com/twitter/trends"
+    assert search.args[0] == "https://api.blipbird.com/twitter/tweet/advanced_search"
+    assert search.kwargs["params"] == {"query": "AI", "queryType": "Top"}
+    assert timeline.args[0] == "https://api.blipbird.com/twitter/user/last_tweets"
+    assert timeline.kwargs["params"] == {"userName": "desk"}
+
+
+def test_blipbird_never_reuses_legacy_key(monkeypatch):
+    monkeypatch.setenv("TWITTER_API_IO_KEY", "legacy")
+    monkeypatch.delenv("BLIPBIRD_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="BLIPBIRD_API_KEY"):
+        XTrendCollector(blipbird=True)
+    with pytest.raises(ValueError, match="BLIPBIRD_API_KEY"):
+        XTrendCollector(api_key="legacy", blipbird=True)
+
+
+@pytest.mark.asyncio
+async def test_discontinued_endpoint_is_not_retried(monkeypatch):
+    monkeypatch.setenv("BLIPBIRD_API_KEY", "unused")
+    collector = XTrendCollector(api_key="legacy")
+    session = _make_mock_session({})
+    session.get.return_value.status = 410
+    collector.http_session = session
+    assert await collector.get_trends(WOEID_GLOBAL) == []
+    session.get.assert_called_once()
+    assert session.get.call_args.args[0] == "https://api.twitterapi.io/twitter/trends"
+    assert session.get.call_args.kwargs["headers"] == {"X-API-Key": "legacy"}

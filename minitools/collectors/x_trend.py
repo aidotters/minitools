@@ -1,5 +1,5 @@
 """
-X (Twitter) trend collector using TwitterAPI.io.
+X (Twitter) trend collector for the X trend digest.
 
 Collects trending topics and related tweets for Japan and global regions.
 Supports keyword search and user timeline monitoring.
@@ -78,23 +78,36 @@ class CollectResult:
 
 
 class XTrendCollector:
-    """TwitterAPI.ioを使用してトレンドとツイートを収集するクラス"""
+    """トレンドとツイートを収集するクラス"""
 
     BASE_URL = "https://api.twitterapi.io"
+    BLIPBIRD_HOST = "api.blipbird.com"
 
     def __init__(
         self,
         api_key: str | None = None,
         max_retries: int = 3,
+        *,
+        blipbird: bool = False,
     ):
         """
         Args:
             api_key: TwitterAPI.io APIキー（省略時は環境変数から取得）
             max_retries: 最大リトライ回数
+            blipbird: BLIPBIRD_API_KEY を使用する（明示指定時のみ）
         """
         import os
 
-        self.api_key = api_key or os.getenv("TWITTER_API_IO_KEY", "")
+        if blipbird:
+            if api_key is not None:
+                raise ValueError("Use BLIPBIRD_API_KEY instead of api_key for Blipbird")
+            self.api_key = os.getenv("BLIPBIRD_API_KEY", "").strip()
+            if not self.api_key:
+                raise ValueError("BLIPBIRD_API_KEY is not set")
+            self.BASE_URL = f"https://{self.BLIPBIRD_HOST}"
+        else:
+            self.api_key = api_key or os.getenv("TWITTER_API_IO_KEY", "")
+        self.blipbird = blipbird
         self.max_retries = max_retries
         self.http_session: aiohttp.ClientSession | None = None
 
@@ -140,10 +153,13 @@ class XTrendCollector:
         for attempt in range(self.max_retries):
             try:
                 async with self.http_session.get(
-                    url, headers=headers, params=params
+                    url, headers=headers, params=params, allow_redirects=False
                 ) as response:
                     if response.status == 200:
                         return await response.json()
+                    if response.status in (400, 401, 403, 410):
+                        logger.warning(f"Non-retryable API status={response.status}, url={url}")
+                        return None
                     else:
                         logger.warning(
                             f"API request failed (attempt {attempt + 1}/{self.max_retries}): "
@@ -272,8 +288,9 @@ class XTrendCollector:
         params = {
             "query": trend_name,
             "queryType": "Top",
-            "count": count,
         }
+        if not self.blipbird:
+            params["count"] = count
 
         data = await self._request_with_retry(url, params)
         if not data:

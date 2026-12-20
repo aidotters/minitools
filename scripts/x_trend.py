@@ -44,6 +44,7 @@ async def generate_digest(
     enable_trends: bool = True,
     enable_keywords: bool = True,
     enable_timeline: bool = True,
+    blipbird: bool = False,
 ) -> int:
     """
     Xトレンドダイジェストを生成
@@ -61,6 +62,7 @@ async def generate_digest(
         enable_trends: トレンド収集を有効にするか
         enable_keywords: キーワード検索を有効にするか
         enable_timeline: タイムライン監視を有効にするか
+        blipbird: Xの読み取りにBlipbirdを使用するか
 
     Returns:
         処理されたトレンド数
@@ -73,7 +75,7 @@ async def generate_digest(
     )
 
     # 3ソースを収集
-    async with XTrendCollector() as collector:
+    async with XTrendCollector(blipbird=blipbird) as collector:
         collect_result = await collector.collect_all(
             regions=regions,
             keywords=keywords,
@@ -226,7 +228,14 @@ Examples:
         help="ユーザータイムライン監視をスキップ",
     )
 
+    parser.add_argument(
+        "--blipbird",
+        action="store_true",
+        help="Xの取得にBlipbirdを使用（BLIPBIRD_API_KEY が必要、取得件数に応じて課金）",
+    )
     args = parser.parse_args()
+    if args.blipbird and not os.getenv("BLIPBIRD_API_KEY", "").strip():
+        parser.error("--blipbird requires BLIPBIRD_API_KEY")
 
     # 全ソーススキップチェック
     if args.no_trends and args.no_keywords and args.no_timeline:
@@ -236,7 +245,8 @@ Examples:
         sys.exit(1)
 
     # スリープ復帰直後の実行に備え、名前解決できるまで待つ
-    if not wait_for_network(["api.twitterapi.io", "hooks.slack.com"]):
+    host = XTrendCollector.BLIPBIRD_HOST if args.blipbird else "api.twitterapi.io"
+    if not wait_for_network([host, "hooks.slack.com"]):
         logger.error("ネットワーク未接続のため処理を中止します")
         sys.exit(1)
 
@@ -288,6 +298,7 @@ Examples:
         generate_digest(
             regions=regions,
             provider=args.provider,
+            blipbird=args.blipbird,
             dry_run=args.dry_run,
             max_trends=max_trends,
             tweets_per_trend=tweets_per_trend,
