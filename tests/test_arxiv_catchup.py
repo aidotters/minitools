@@ -121,6 +121,7 @@ def entry(monkeypatch, tmp_path):
     )
 
     notion = MagicMock()
+    notion.query_arxiv_by_hf_date = AsyncMock(return_value=[])
     notion.ensure_arxiv_properties = AsyncMock()
     notion.batch_save_articles = AsyncMock(
         return_value={"stats": {"success": 1, "failed": 0, "skipped": 0}}
@@ -275,3 +276,71 @@ def test_empty_source_is_not_a_failure(entry):
     assert load_state(str(path)).completed[FRIDAY] == {"notion", "slack"}
     notion.batch_save_articles.assert_not_awaited()
     assert slack.send_articles.await_args.args[0] == []
+
+
+def test_papers_only_after_success(entry):
+    import json
+
+    run, _, slack, _, hf, path = entry
+    hf.get_daily_papers.return_value = [
+        dict(arxiv_id="2611.12345", title="Test", japanese_summary="要約", extra="x")
+    ]
+    output = path.parent / "papers/2026-11-27.json"
+    run("--test")
+    assert not output.exists()
+    slack.send_articles.side_effect = [False, True]
+    with pytest.raises(SystemExit):
+        run()
+    assert not output.exists()
+    run("--catch-up")
+    data = json.loads(output.read_text())
+    assert data["date"] == "2026-11-27"
+    assert data["papers"][0]["japanese_summary"] == "要約"
+    assert "extra" not in data["papers"][0]
+
+
+def test_paper_export_failure_does_not_repeat_slack(entry, monkeypatch):
+    run, _, slack, _, _, _ = entry
+    monkeypatch.setattr(arxiv, "save_papers", MagicMock(side_effect=OSError))
+    run()
+    run("--catch-up")
+    assert slack.send_articles.await_count == 1
+
+
+def test_archive_keeps_slack_and_skips_old_papers(entry):
+    import json
+
+    run, notion, _, _, _, path = entry
+    folder = path.parent / "papers"
+    folder.mkdir()
+    saved = folder / "2026-11-26.json"
+    saved.write_text("slack")
+    notion.query_arxiv_by_hf_date.return_value = [
+        {"hf_date": day, "arxiv_id": "2611.12345", "title": "test"}
+        for day in ["2026-11-26", "", "2026-11-25", "2025-11-01"]
+    ]
+    run()
+    assert saved.read_text() == "slack"
+    assert json.loads((folder / "2026-11-25.json").read_text())["source"] == "notion"
+    assert not (folder / "2025-11-01.json").exists()
+    assert (folder / ".archive-v1").exists()
+
+
+def test_export_archive_retry_does_not_repeat_delivery(entry):
+    run, notion, slack, _, _, path = entry
+    notion.query_arxiv_by_hf_date.side_effect = [TimeoutError(), []]
+    run("--date", "2026-11-26")
+    folder = path.parent / "papers"
+    assert (folder / "2026-11-26.json").exists()
+    assert not (folder / ".archive-v1").exists()
+    run()
+    assert (folder / ".archive-v1").exists()
+    assert slack.send_articles.await_count == 2
+    assert notion.query_arxiv_by_hf_date.await_count == 2
+
+
+def test_notion_only_does_not_export(entry):
+    run, _, slack, _, _, path = entry
+    run("--notion")
+    assert not (path.parent / "papers").exists()
+    slack.send_articles.assert_not_awaited()
