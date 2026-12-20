@@ -754,6 +754,10 @@ Hugging Face Daily Papers に前日（JST）載った論文のうち、upvote �
 **Notion に保存する欄**（無ければ初回に自動で追加）:
 - HF Upvotes・HF URL・GitHub・GitHub Stars・HF要約（HF の AI 要約）・タグ（HF の ai_keywords）・HF掲載日・注目分野（LLM・RAG・エージェント・ファインチューニングに当たる論文）
 
+**Aidotters秘書への連携**
+
+Slackへの配信に成功すると、対象日ごとに `outputs/arxiv/papers/YYYY-MM-DD.json` に論文ID・原題・日本語タイトル・日本語要約・得票数を配信順に保存します。0件の日は空の一覧です。テスト配信とNotionのみの実行は対象外です。保存に失敗してもSlackに再送しません。NotionとSlackを併用する通常配信の初回に、過去90日分をNotionのHF掲載日から補います。既存のSlack分を上書きせず、出典は `source`（slack / notion）で区別します。過去分の収集失敗は次の通常配信時に再試行します。配信時刻は変わりません。秘書の自動選定を有効にすると、保存された論文は次の夜間リサーチ（日本時間1時30分）から候補になります。
+
 **今週の注目論文**:
 - 土曜日の実行（対象日＝金曜）で、その週（土〜金）に保存した論文を upvote を取り直して上位 `weekly_top`（既定 10）件に並べ、arXiv DB の親ページに子ページとして作ります
 

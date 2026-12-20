@@ -11,6 +11,7 @@ Mac のユーザーがログアウトしていると走らず、後から追い�
 
 import fcntl
 import json
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -146,3 +147,27 @@ def run_lock(path: str | None = None) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def paper_folder() -> Path:
+    return Path(DEFAULT_STATE_PATH).parent / "papers"
+
+
+def save_papers(target: date, processed: list[dict], *, archive: bool = False) -> None:
+    """Slackに送った日次分だけを、配信順を保って秘書に引き渡す。"""
+    folder = paper_folder()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fields = ("arxiv_id", "title", "japanese_title", "japanese_summary", "hf_upvotes")
+    data = {
+        "version": 1,
+        "date": target.isoformat(),
+        "source": "notion" if archive else "slack",
+        "papers": [{k: paper.get(k) for k in fields} for paper in processed],
+    }
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+        temp = Path(out.name)
+    try:
+        temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        temp.replace(folder / f"{target.isoformat()}.json")
+    finally:
+        temp.unlink(missing_ok=True)

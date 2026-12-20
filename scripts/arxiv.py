@@ -39,6 +39,8 @@ from minitools.utils.arxiv_catchup import (
     missed_targets,
     required_destinations,
     run_lock,
+    paper_folder,
+    save_papers,
     save_state,
     scheduled_targets,
 )
@@ -324,6 +326,46 @@ async def _run_daily(
         if slack_ok:
             confirm("slack")
             logger.info("Sent to Slack")
+            # 配信記録が先。ローカル出力の失敗を理由にSlackへ再送しない。
+            if not test_mode:
+                try:
+                    save_papers(base_date, processed)
+                    if save_notion and database_id:
+                        await _archive_papers(base_date, database_id)
+                except (OSError, ValueError, TypeError):
+                    logger.error("秘書用の論文一覧を保存できませんでした %s", hf_date)
+
+
+async def _archive_papers(target: date, database_id: str) -> None:
+    """初回の通常配信時にHF掲載日のある過去分を補う。配信済みの一覧は優先する。"""
+    marker = paper_folder() / ".archive-v1"
+    if marker.exists():
+        return
+    try:
+        start = target - timedelta(days=90)
+        publisher = NotionPublisher(source_type="arxiv")
+        rows = await asyncio.wait_for(
+            publisher.query_arxiv_by_hf_date(
+                database_id, start.isoformat(), (target - timedelta(days=1)).isoformat()
+            ),
+            timeout=45,
+        )
+        groups: dict[date, list[dict]] = {}
+        for item in rows:
+            try:
+                day = date.fromisoformat(item["hf_date"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            if start <= day < target and item.get("arxiv_id"):
+                groups.setdefault(day, []).append(item)
+        for day, papers in groups.items():
+            if not (paper_folder() / f"{day.isoformat()}.json").exists():
+                save_papers(day, papers, archive=True)
+        marker.write_text(target.isoformat(), encoding="utf-8")
+    except Exception:
+        logger.warning(
+            "過去のHF掲載分を保存できませんでした。次回の通常配信で再試行します。"
+        )
 
 
 async def _run_weekly(
