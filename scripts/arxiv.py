@@ -88,6 +88,11 @@ def _parse_args(yesterday: str) -> argparse.Namespace:
         action="store_true",
         help="定時の回（火〜土 14:30）のうち抜けた分だけを実行する（ログイン時に launchd が呼ぶ）",
     )
+    parser.add_argument(
+        "--export-papers",
+        action="store_true",
+        help="Notionに保存済みの直近90日分を秘書用に補完する。外部への配信・書き込みは行わない",
+    )
     parser.add_argument("--debug", action="store_true", help="デバッグモードで実行")
     parser.add_argument(
         "--test", action="store_true", help="テストモード（最初の1論文のみ処理）"
@@ -151,6 +156,27 @@ async def main_async():
     send_slack = not args.notion or args.slack
     database_id = os.getenv("NOTION_ARXIV_DATABASE_ID") or os.getenv("NOTION_DB_ID")
 
+    if args.export_papers:
+        if (
+            args.test
+            or args.catch_up
+            or args.weekly_only
+            or args.notion
+            or args.slack
+            or args.no_weekly
+            or args.min_upvotes is not None
+            or args.max_papers is not None
+        ):
+            raise SystemExit("--export-papers には配信や選定の指定を併用できません")
+        if not database_id:
+            raise SystemExit("論文のNotionデータベースが未設定です")
+        with run_lock():
+            if not await _archive_papers(
+                base_date + timedelta(days=1), database_id, refresh=True
+            ):
+                raise SystemExit(1)
+        return
+
     if args.catch_up and (
         args.test or args.weekly_only or args.notion or args.slack or args.no_weekly
     ):
@@ -198,6 +224,9 @@ async def main_async():
             jobs = [(base_date, pending)] if pending else []
 
         if not jobs:
+            # 連携導入直後の休日でも、配信済みの論文をログイン時に取り込む。
+            if args.catch_up and database_id and state and state.completed:
+                await _archive_papers(base_date + timedelta(days=1), database_id)
             logger.info("未完了の配信はありません")
             return
 
@@ -336,11 +365,14 @@ async def _run_daily(
                     logger.error("秘書用の論文一覧を保存できませんでした %s", hf_date)
 
 
-async def _archive_papers(target: date, database_id: str) -> None:
-    """初回の通常配信時にHF掲載日のある過去分を補う。配信済みの一覧は優先する。"""
-    marker = paper_folder() / ".archive-v1"
-    if marker.exists():
-        return
+async def _archive_papers(
+    target: date, database_id: str, *, refresh: bool = False
+) -> bool:
+    """targetの前日までの90日間を補完する。配信済みの一覧と配信状態は保持する。"""
+    folder = paper_folder()
+    marker = folder / ".archive-v1"
+    if not refresh and marker.exists() and any(folder.glob("20??-??-??.json")):
+        return True
     try:
         start = target - timedelta(days=90)
         publisher = NotionPublisher(source_type="arxiv")
@@ -358,14 +390,25 @@ async def _archive_papers(target: date, database_id: str) -> None:
                 continue
             if start <= day < target and item.get("arxiv_id"):
                 groups.setdefault(day, []).append(item)
+        if not groups:
+            logger.warning("HF掲載日と論文IDのある保存済み論文がありません。")
+            return False
+        added = 0
         for day, papers in groups.items():
-            if not (paper_folder() / f"{day.isoformat()}.json").exists():
+            if not (folder / f"{day.isoformat()}.json").exists():
                 save_papers(day, papers, archive=True)
-        marker.write_text(target.isoformat(), encoding="utf-8")
-    except Exception:
+                added += len(papers)
+        # 日付指定で古い期間だけを補った場合も、初回の自動補完を省かない。
+        if not refresh:
+            marker.write_text(target.isoformat(), encoding="utf-8")
+        logger.info("秘書用の論文一覧を補完しました。追加 %d本", added)
+        return True
+    except Exception as exc:
         logger.warning(
-            "過去のHF掲載分を保存できませんでした。次回の通常配信で再試行します。"
+            "保存済み論文の補完に失敗しました（%s）。次回再試行します。",
+            type(exc).__name__,
         )
+        return False
 
 
 async def _run_weekly(

@@ -328,7 +328,10 @@ def test_archive_keeps_slack_and_skips_old_papers(entry):
 
 def test_export_archive_retry_does_not_repeat_delivery(entry):
     run, notion, slack, _, _, path = entry
-    notion.query_arxiv_by_hf_date.side_effect = [TimeoutError(), []]
+    notion.query_arxiv_by_hf_date.side_effect = [
+        TimeoutError(),
+        [{"hf_date": "2026-11-25", "arxiv_id": "2611.12345", "title": "test"}],
+    ]
     run("--date", "2026-11-26")
     folder = path.parent / "papers"
     assert (folder / "2026-11-26.json").exists()
@@ -337,6 +340,67 @@ def test_export_archive_retry_does_not_repeat_delivery(entry):
     assert (folder / ".archive-v1").exists()
     assert slack.send_articles.await_count == 2
     assert notion.query_arxiv_by_hf_date.await_count == 2
+
+
+def test_export_without_delivery(entry):
+    run, notion, slack, weekly, hf, path = entry
+    notion.query_arxiv_by_hf_date.return_value = [
+        {"hf_date": FRIDAY.isoformat(), "arxiv_id": "2611.12345", "title": "test"}
+    ]
+    run("--export-papers")
+    saved = path.parent / "papers/2026-11-27.json"
+    assert saved.is_file() and not path.exists()
+    saved.write_text("slack")
+    run("--export-papers")
+    assert saved.read_text() == "slack"
+    assert not path.exists()
+    for invalid in ["--test", "--catch-up", "--notion", "--slack", "--weekly-only"]:
+        with pytest.raises(SystemExit):
+            run("--export-papers", invalid)
+    hf.__aenter__.assert_not_awaited()
+    notion.batch_save_articles.assert_not_awaited()
+    slack.send_articles.assert_not_awaited()
+    weekly.assert_not_awaited()
+
+
+def test_historical_export_keeps_initial_automatic_archive(entry):
+    run, notion, slack, _, _, path = entry
+    save_state(
+        DeliveryState(THURSDAY, {FRIDAY: {"notion", "slack", "weekly"}}), str(path)
+    )
+    notion.query_arxiv_by_hf_date.side_effect = [
+        [{"hf_date": "2026-02-01", "arxiv_id": "2602.00001", "title": "old"}],
+        [{"hf_date": FRIDAY.isoformat(), "arxiv_id": "2611.12345", "title": "new"}],
+    ]
+    run("--export-papers", "--date", "2026-02-01")
+    run("--catch-up")
+    folder = path.parent / "papers"
+    assert (folder / "2026-02-01.json").is_file()
+    assert (folder / "2026-11-27.json").is_file()
+    assert (folder / ".archive-v1").exists()
+    slack.send_articles.assert_not_awaited()
+
+
+def test_empty_export_retried_on_login_without_delivery(entry):
+    run, notion, slack, weekly, _, path = entry
+    save_state(
+        DeliveryState(THURSDAY, {FRIDAY: {"notion", "slack", "weekly"}}), str(path)
+    )
+    before = path.read_bytes()
+    with pytest.raises(SystemExit):
+        run("--export-papers")
+    folder = path.parent / "papers"
+    assert not (folder / ".archive-v1").exists()
+    notion.query_arxiv_by_hf_date.return_value = [
+        {"hf_date": FRIDAY.isoformat(), "arxiv_id": "2611.12345", "title": "test"}
+    ]
+    run("--catch-up")
+    run("--catch-up")
+    assert (folder / "2026-11-27.json").exists()
+    assert notion.query_arxiv_by_hf_date.await_count == 2
+    assert path.read_bytes() == before
+    slack.send_articles.assert_not_awaited()
+    weekly.assert_not_awaited()
 
 
 def test_notion_only_does_not_export(entry):
